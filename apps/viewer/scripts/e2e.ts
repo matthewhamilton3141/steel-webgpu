@@ -217,6 +217,10 @@ const browser = await launch();
 const consoleProblems: string[] = [];
 const page = await openPage(browser, `${VIEWER_URL}?demo=bolt_sweep`, consoleProblems);
 await waitForSimTime(page, 0.5);
+if (VIEWER_URL === R3F_URL) {
+  await page.evaluate(async (path) => (await import(path)).coupledSpeedLimits(), '/scripts/coupled-speed-limits.ts');
+  check(true, 'coupled joint speed limits preserve passive link momentum');
+}
 await allScenes(page);
 await controls(page);
 await compareToggle(page);

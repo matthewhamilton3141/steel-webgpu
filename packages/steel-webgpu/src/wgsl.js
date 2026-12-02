@@ -3399,30 +3399,120 @@ fn art_dof_impulse(a: u32, l: u32, r: u32, dl: f32) {
   art_apply(a);
 }
 
-// rows: drive, joint friction and limit rows, over the dofs listed in prepare; vlim: velocity limits
-// (Steel solves them last).
+// Small dual active set for the box |qd| <= limit. Invert only the response
+// on active faces. A full block restarts and revisits remaining faces next pass.
+struct SpeedBlock {
+  count: u32,
+  dofs: array<u32, 8>,
+  reaction: array<f32, 8>,
+  inverse: array<array<f32, 8>, 8>,
+}
+fn speed_release(b: ptr<function, SpeedBlock>, k: u32) {
+  let last = (*b).count - 1u;
+  let pivot = (*b).inverse[k][k];
+  for (var i = 0u; i <= last; i++) {
+    if (i == k) { continue; }
+    for (var j = 0u; j <= last; j++) {
+      if (j != k) { (*b).inverse[i][j] -= (*b).inverse[i][k] * (*b).inverse[k][j] / pivot; }
+    }
+  }
+  if (k != last) {
+    for (var i = 0u; i < last; i++) {
+      if (i != k) { let v = (*b).inverse[last][i]; (*b).inverse[i][k] = v; (*b).inverse[k][i] = v; }
+    }
+    (*b).inverse[k][k] = (*b).inverse[last][last];
+    (*b).dofs[k] = (*b).dofs[last]; (*b).reaction[k] = (*b).reaction[last];
+  }
+  (*b).count = last;
+}
+fn speed_project(a: u32, d: u32, error: f32, diagonal: f32, b: ptr<function, SpeedBlock>) {
+  let base = art_info(a).z;
+  var remaining = error;
+  var accumulated = 0.0;
+  if ((*b).count == 8u) { (*b).count = 0u; }
+  var response: array<f32, NDA>;
+  if ((*b).count > 0u) {
+    var unit: array<f32, NDA>; unit[d - base] = 1.0;
+    art_solve_gen(a, &unit, &response);
+  }
+  // Each partial step drops one face. Collect all generalized impulses before
+  // the single articulated update, which also refreshes the link twists.
+  loop {
+    var direction: array<f32, 8>;
+    var pivot = diagonal;
+    for (var k = 0u; k < (*b).count; k++) {
+      for (var j = 0u; j < (*b).count; j++) {
+        direction[k] += (*b).inverse[k][j] * response[(*b).dofs[j] - base];
+      }
+      pivot -= response[(*b).dofs[k] - base] * direction[k];
+    }
+    if (!(pivot > 1e-5 * diagonal)) { (*b).count = 0u; pivot = diagonal; }
+    var impulse = remaining / pivot;
+    var fraction = 1.0; var leaving = 8u;
+    for (var k = 0u; k < (*b).count; k++) {
+      let withdrawn = direction[k] * impulse;
+      if (withdrawn * (*b).reaction[k] > 0.0) {
+        let available = (*b).reaction[k] / withdrawn;
+        if (available < fraction) { fraction = available; leaving = k; }
+      }
+    }
+    impulse *= fraction;
+    for (var k = 0u; k < (*b).count; k++) {
+      let delta = -direction[k] * impulse;
+      let other = (*b).dofs[k]; let l = u32(dof_limit(other).w);
+      art[lo(l) + L_TAU + other - link_dof(l)] += delta;
+      (*b).reaction[k] += delta;
+    }
+    accumulated += impulse;
+    if (leaving < 8u) {
+      remaining *= 1.0 - fraction;
+      speed_release(b, leaving);
+      continue;
+    }
+    let n = (*b).count;
+    for (var k = 0u; k < n; k++) {
+      for (var j = 0u; j < n; j++) { (*b).inverse[k][j] += direction[k] * direction[j] / pivot; }
+      (*b).inverse[k][n] = -direction[k] / pivot; (*b).inverse[n][k] = (*b).inverse[k][n];
+    }
+    (*b).inverse[n][n] = 1.0 / pivot;
+    (*b).dofs[n] = d; (*b).reaction[n] = accumulated; (*b).count = n + 1u;
+    let l = u32(dof_limit(d).w);
+    art[lo(l) + L_TAU + d - link_dof(l)] += accumulated;
+    art_apply(a);
+    break;
+  }
+}
+
 fn art_propagate(a: u32, vlim: bool, rows: bool) {
   let ai = art_info(a);
   if (rows) {
     let n = u32(art[A_RLN + a]);
     for (var i = 0u; i < n; i++) {
       let d = u32(art[A_RL + ai.z + i]); let l = u32(dof_limit(d).w);
-      art_dof_rows(a, l, d - link_dof(l), d, false, true);
+      art_dof_rows(a, l, d - link_dof(l), d);
     }
   }
   if (!(vlim && VLIM_ON == 1u && art[A_AVL + a] > 0.5)) { return; }
-  for (var k = 0u; k < ai.y; k++) {
-    let l = ai.x + k;
-    let t = link_type(l);
-    if (t != JT_REVOLUTE && t != JT_PRISMATIC && t != JT_D6) { continue; }
-    for (var r = 0u; r < link_ndof(l); r++) { art_dof_rows(a, l, r, link_dof(l) + r, true, false); }
+  var block: SpeedBlock;
+  for (var sweep_index = 0u; sweep_index < 64u; sweep_index++) {
+    var changed = false;
+    for (var d = ai.z; d < ai.z + ai.w; d++) {
+      let limit = dof_passive(d).z;
+      if (limit < 0.0 || art[A_VLG + d] <= 0.5) { continue; }
+      let error = clamp(aqd[d], -limit, limit) - aqd[d];
+      let diagonal = art[A_HINV + d];
+      if (abs(error) <= 1e-5 * max(1.0, limit) || !(diagonal > 0.0)) { continue; }
+      speed_project(a, d, error, diagonal, &block);
+      changed = true;
+    }
+    if (!changed) { break; }
   }
 }
-fn art_dof_rows(a: u32, l: u32, r: u32, d: u32, vlim: bool, rows: bool) {
+fn art_dof_rows(a: u32, l: u32, r: u32, d: u32) {
   let hinv = max(art[A_HINV + d], 1e-12);
   let pv = dof_passive(d);
   let dr = dof_drive(d);
-  let driven = rows && DRIVE_ROWS == 1u && (dr.y > 0.0 || dr.z > 0.0);
+  let driven = DRIVE_ROWS == 1u && (dr.y > 0.0 || dr.z > 0.0);
   // drive_mode="rows": Steel's PhysX-style drive row, cold-started each step, no relaxation.
   if (driven && !(vpass && VEL_DRIVE_ACTIVE == 0u)) {
     let q = art[A_Q + link_qs(l) + r];
@@ -3439,13 +3529,13 @@ fn art_dof_rows(a: u32, l: u32, r: u32, d: u32, vlim: bool, rows: bool) {
   // Joint friction: a velocity row with |impulse| <= friction * dt (plus the load term).
   var fr = pv.y;
   if (JFL == 1u) { fr += art[A_JFL + d]; }
-  if (rows && fr > 0.0) {
+  if (fr > 0.0) {
     let lam = art[A_FRIC + d];
     let nl = clamp(lam - F_OMEGA * aqd[d] / hinv, -fr * P.dt, fr * P.dt);
     if (nl != lam) { art[A_FRIC + d] = nl; art_dof_impulse(a, l, r, nl - lam); }
   }
   let lim = dof_limit(d);
-  if (rows && art[A_LG + d] > 0.5) {
+  if (art[A_LG + d] > 0.5) {
     let q = art[A_Q + link_qs(l) + r];
     for (var side = 0u; side < 2u; side++) {
       let sg = select(-1.0, 1.0, side == 0u);       // +1 lower bound, -1 upper bound
@@ -3459,12 +3549,7 @@ fn art_dof_rows(a: u32, l: u32, r: u32, d: u32, vlim: bool, rows: bool) {
       art_dof_impulse(a, l, r, sg * (nl - lam));
     }
   }
-  // Velocity limit (Steel's phase 5): a stateless push back onto |qd| <= limit, no bias. A driven
-  // dof with the fused clamp gets the same push without dedicated rows.
-  if (vlim && pv.z >= 0.0 && art[A_VLG + d] > 0.5) {
-    let over = aqd[d] - clamp(aqd[d], -pv.z, pv.z);
-    if (over != 0.0) { art_dof_impulse(a, l, r, -over / hinv); }
-  }
+
 }
 
 // Displacement of world point x under body b's pose increment this substep: the SE(3) logarithm
