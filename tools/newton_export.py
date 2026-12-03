@@ -207,8 +207,8 @@ def export_model(
         A mesh collider exported without its triangles can only be read back as its convex hull, which
         fills holes and cavities. The settings are read back from the SDF the model built (the model
         keeps no copy of the requested resolution): the padding is the gap between the mesh bounds and
-        the grid's lower corner, and ``sdf_resolution`` counts that grid's cells along the longest
-        unpadded axis, so the cell size matches.
+        the grid's lower corner, and ``sdf_resolution`` counts that grid's cells across the longest
+        side of the padded box (the reference ``sdf_max_resolution``), so the cell size matches.
         """
         src = model.shape_source[s]
         if t != G.MESH or src is None or sdf_index is None or sdf_data is None or sdf_index[s] < 0:
@@ -218,10 +218,12 @@ def export_model(
         unit = np.ones(3) if bool(sdf["scale_baked"]) else np.abs(np.asarray(scale, dtype=np.float64))
         lower = np.asarray(sdf["sdf_box_lower"], dtype=np.float64) * unit
         cell = unit / np.asarray(sdf["inv_sdf_dx"], dtype=np.float64)
-        axis = int(np.argmax(np.ptp(verts, axis=0)))
-        extent = float(np.ptp(verts[:, axis]))
+        extents = np.ptp(verts, axis=0)
+        axis = int(np.argmax(extents))
         pad = max(0.0, float(verts[:, axis].min() - lower[axis]))
-        resolution = int(min(256, max(8, round(extent / cell[axis]))))
+        padded = extents + 2.0 * pad
+        longest = int(np.argmax(padded))
+        resolution = int(min(256, max(8, round(float(padded[longest]) / float(cell[longest])))))
         key = (id(src), tuple(np.round(scale, 9)))
         if key not in sdf_mesh_cache:
             sdf_mesh_cache[key] = {
