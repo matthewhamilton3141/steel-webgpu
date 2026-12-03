@@ -3400,8 +3400,10 @@ fn art_dof_impulse(a: u32, l: u32, r: u32, dl: f32) {
 }
 
 // Small dual active set for the box |qd| <= limit. Invert only the response
-// on active faces. A full block restarts and revisits remaining faces next pass.
+// on active faces. Preserve all reactions when switching to coordinate descent.
 struct SpeedBlock {
+  iterative: bool,
+  dual: array<f32, NDA>,
   count: u32,
   dofs: array<u32, 8>,
   reaction: array<f32, 8>,
@@ -3425,11 +3427,24 @@ fn speed_release(b: ptr<function, SpeedBlock>, k: u32) {
   }
   (*b).count = last;
 }
+fn speed_use_all(b: ptr<function, SpeedBlock>, base: u32) {
+  (*b).iterative = true;
+  for (var k = 0u; k < (*b).count; k++) {
+    (*b).dual[(*b).dofs[k] - base] += (*b).reaction[k];
+  }
+}
 fn speed_project(a: u32, d: u32, error: f32, diagonal: f32, b: ptr<function, SpeedBlock>) {
   let base = art_info(a).z;
   var remaining = error;
   var accumulated = 0.0;
-  if ((*b).count == 8u) { (*b).count = 0u; }
+  if ((*b).iterative) {
+    let delta = error / diagonal;
+    (*b).dual[d - base] += delta;
+    let l = u32(dof_limit(d).w);
+    art_dof_impulse(a, l, d - link_dof(l), delta);
+    return;
+  }
+  if ((*b).count == 8u) { speed_use_all(b, base); return; }
   var response: array<f32, NDA>;
   if ((*b).count > 0u) {
     var unit: array<f32, NDA>; unit[d - base] = 1.0;
@@ -3446,7 +3461,11 @@ fn speed_project(a: u32, d: u32, error: f32, diagonal: f32, b: ptr<function, Spe
       }
       pivot -= response[(*b).dofs[k] - base] * direction[k];
     }
-    if (!(pivot > 1e-5 * diagonal)) { (*b).count = 0u; pivot = diagonal; }
+    if (!(pivot > 1e-5 * diagonal)) {
+      speed_use_all(b, base);
+      (*b).dual[d - base] += accumulated;
+      break;
+    }
     var impulse = remaining / pivot;
     var fraction = 1.0; var leaving = 8u;
     for (var k = 0u; k < (*b).count; k++) {
@@ -3476,11 +3495,11 @@ fn speed_project(a: u32, d: u32, error: f32, diagonal: f32, b: ptr<function, Spe
     }
     (*b).inverse[n][n] = 1.0 / pivot;
     (*b).dofs[n] = d; (*b).reaction[n] = accumulated; (*b).count = n + 1u;
-    let l = u32(dof_limit(d).w);
-    art[lo(l) + L_TAU + d - link_dof(l)] += accumulated;
-    art_apply(a);
     break;
   }
+  let l = u32(dof_limit(d).w);
+  art[lo(l) + L_TAU + d - link_dof(l)] += accumulated;
+  art_apply(a);
 }
 
 fn art_propagate(a: u32, vlim: bool, rows: bool) {
@@ -3494,13 +3513,14 @@ fn art_propagate(a: u32, vlim: bool, rows: bool) {
   }
   if (!(vlim && VLIM_ON == 1u && art[A_AVL + a] > 0.5)) { return; }
   var block: SpeedBlock;
-  for (var sweep_index = 0u; sweep_index < 64u; sweep_index++) {
+  for (var sweep_index = 0u; sweep_index < select(64u, 1024u, block.iterative); sweep_index++) {
     var changed = false;
     for (var d = ai.z; d < ai.z + ai.w; d++) {
       let limit = dof_passive(d).z;
       if (limit < 0.0 || art[A_VLG + d] <= 0.5) { continue; }
-      let error = clamp(aqd[d], -limit, limit) - aqd[d];
       let diagonal = art[A_HINV + d];
+      let old = select(0.0, block.dual[d - ai.z], block.iterative);
+      let error = clamp(aqd[d] - diagonal * old, -limit, limit) - aqd[d];
       if (abs(error) <= 1e-5 * max(1.0, limit) || !(diagonal > 0.0)) { continue; }
       speed_project(a, d, error, diagonal, &block);
       changed = true;

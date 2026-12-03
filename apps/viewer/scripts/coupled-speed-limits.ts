@@ -2,30 +2,27 @@
 import { SceneBuilder, Sim, initDevice } from '@skild-ai/steel-webgpu';
 
 export async function coupledSpeedLimits() {
-  const builder = new SceneBuilder({ gravity: [0, 0, 0], fps: 60 });
-  for (const [i, mass] of [1, 25, 1].entries()) {
-    const body = builder.addBody({ mass, inertia: [0.1, 0, 0, 0, 0.1, 0, 0, 0, 0.1] });
-    builder.addJointPrismatic(i - 1, body, { axis: [1, 0, 0], ...(i < 2 ? { velocityLimit: 1, effortLimit: 1, targetKe: 1 } : {}) });
-  }
-  // The shape and broad-phase dispatches need a nonempty geometry batch.
-  builder.addGroundPlane({ height: -10 });
+  const cases = [
+    { masses: [1, 25, 1], bounded: 2, impulse: [106, 104, 4], rates: [1, 1, 2] },
+    // The second lower bound releases the first upper bound.
+    { masses: [1, 25, 1], bounded: 2, impulse: [-50, -52, -2], rates: [-23 / 26, -1, -3 / 26] },
+    // Nine final active bounds. The second slider must return to the interior.
+    { masses: Array(10).fill(1), bounded: 10, impulse: [28, 23, 27, 28, 23, 12, 6, 13, -1, 12], rates: [1, 0, 1, 1, 1, -1, -1, 1, -1, 1] },
+  ];
   const device = await initDevice();
   try {
-    for (const fused of [false, true]) {
-      const scene = builder.finalize({
-        solver: { substeps: 1, iterations: 32, drive_mode: 'rows', enable_joint_velocity_limits: true, fuse_joint_velocity_limits: fused },
-      });
-      // The second impulse releases the first upper bound as the second lower bound engages.
-      for (const [impulse, rates] of [
-        [
-          [106, 104, 4],
-          [1, 1, 2],
-        ],
-        [
-          [-50, -52, -2],
-          [-23 / 26, -1, -3 / 26],
-        ],
-      ]) {
+    for (const { masses, bounded, impulse, rates } of cases) {
+      const builder = new SceneBuilder({ gravity: [0, 0, 0], fps: 60 });
+      for (const [i, mass] of masses.entries()) {
+        const body = builder.addBody({ mass, inertia: [0.1, 0, 0, 0, 0.1, 0, 0, 0, 0.1] });
+        builder.addJointPrismatic(i - 1, body, { axis: [1, 0, 0], ...(i < bounded ? { velocityLimit: 1, effortLimit: 1, targetKe: 1 } : {}) });
+      }
+      // The shape and broad-phase dispatches need a nonempty geometry batch.
+      builder.addGroundPlane({ height: -10 });
+      for (const fused of [false, true]) {
+        const scene = builder.finalize({
+          solver: { substeps: 1, iterations: 32, drive_mode: 'rows', enable_joint_velocity_limits: true, fuse_joint_velocity_limits: fused },
+        });
         const sim = await Sim.create(device, scene);
         try {
           impulse.forEach((p, i) => sim.setJointForce(i, p * 60));
