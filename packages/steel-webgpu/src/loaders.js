@@ -224,7 +224,9 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
   const compiler = kids(doc, 'compiler')[0];
   const degrees = (compiler?.getAttribute('angle') ?? 'degree') === 'degree';
   const eulerseq = compiler?.getAttribute('eulerseq') ?? 'xyz';
-  const meshBase = new URL((compiler?.getAttribute('meshdir') ?? '').replace(/\/?$/, '/'), baseUrl ?? location.href).href;
+  // meshdir falls back to assetdir; with neither, meshes resolve next to the model file.
+  const meshdir = compiler?.getAttribute('meshdir') ?? compiler?.getAttribute('assetdir') ?? '';
+  const meshBase = new URL(meshdir && meshdir.replace(/\/?$/, '/'), baseUrl ?? location.href).href;
   const ang = (v) => (degrees ? (v * Math.PI) / 180 : v);
 
   // Default classes: name -> { tag: attributes }, each inheriting its parent's.
