@@ -34,6 +34,11 @@ export declare function loadURDF(
   text: string,
   options?: RobotOptions & { packages?: Record<string, string>; floating?: boolean; density?: number },
 ): Promise<LoadedRobot>;
-export declare function loadMJCF(builder: SceneBuilder, text: string, options?: RobotOptions): Promise<LoadedRobot>;
+/** `loadText` reads each `<include>` file; it defaults to `fetch`. */
+export declare function loadMJCF(
+  builder: SceneBuilder,
+  text: string,
+  options?: RobotOptions & { loadText?: (url: string) => Promise<string> },
+): Promise<LoadedRobot>;
 export declare function parseUSDA(text: string): unknown;
 export declare function loadUSDA(builder: SceneBuilder, text: string, options?: { xform?: Transform }): LoadedRobot;
