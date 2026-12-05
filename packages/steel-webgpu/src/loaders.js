@@ -452,6 +452,22 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
       if (i < k && ((s1.body === b1 && s2.body === b2) || (s1.body === b2 && s2.body === b1))) builder.addCollisionFilter(i, k);
     }));
   }
+  // <equality><joint>: joint1 = c0 + c1 * joint2 makes joint1 mimic joint2, as in Newton's importer. Both count from
+  // their ref, as in MuJoCo's polynomial. Only one-dof pairs and the c0, c1 terms carry over.
+  for (const eq of kids(doc, 'equality').flatMap((e) => kids(e, 'joint'))) {
+    const n1 = eq.getAttribute('joint1'), n2 = eq.getAttribute('joint2');
+    const f = dofOf.get(n1), r = n2 && dofOf.get(n2);
+    if (!f || (n2 && !r)) throw new Error(`MJCF joint equality: unknown joint ${f ? n2 : n1}`);
+    if (r && f[0] === r[0]) throw new Error(`MJCF joint equality: ${n1} is both joints`);
+    if (eq.getAttribute('active') === 'false') continue;
+    if (!r || builder.joints[f[0]].axes.length !== 1 || builder.joints[r[0]].axes.length !== 1) {
+      console.warn(`MJCF joint equality ${n1}${n2 ? ` = f(${n2})` : ''} skipped: a mimic couples two one-dof joints`);
+      continue;
+    }
+    const v = nums(eq.getAttribute('polycoef'), []), c = [0, 1, 0, 0, 0].map((d, k) => v[k] ?? d);
+    if (c.slice(2).some((x) => x !== 0)) console.warn(`MJCF joint equality ${n1} = f(${n2}): polycoef terms past the linear one are dropped`);
+    builder.setJointMimic(f[0], r[0], [c[0], c[1]]);
+  }
   return { bodies, joints, dofs: dofOf };
 }
 
