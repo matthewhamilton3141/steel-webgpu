@@ -426,6 +426,8 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
       else if (type === 'mesh') builder.addShapeConvexHull(body, { vertices: (await getMesh(a.mesh)).vertices, ...opts });
       else console.warn(`MJCF geom type ${type} skipped`);
     }
+    // Geoms in a <frame> belong to the enclosing body, in the frame's pose and childclass; frames nest.
+    for (const f of kids(el, 'frame')) await addGeoms(f, body, tmul(frame, pose(attrs(f, cls))), f.getAttribute('childclass') ?? cls, parts);
   };
 
   const bodies = new Map(), joints = new Map(), dofOf = new Map();
