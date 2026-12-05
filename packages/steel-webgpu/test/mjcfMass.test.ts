@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, test } from 'vite-plus/test';
+import { describe, expect, test, vi } from 'vite-plus/test';
 import { SceneBuilder, loadMJCF, parseOBJ } from '../src';
 
 // A U-shaped prism, 3 x 3 x 1 with a 1 x 2.5 notch. Its COM lies in the notch, outside the solid, so MuJoCo's legacy
@@ -71,5 +71,21 @@ describe('MJCF body mass from geoms', () => {
     const geoms = '<inertial pos="0 0 0" mass="5" diaginertia="1 1 1"/><geom type="sphere" size="0.1"/>';
     expect((await body(geoms)).mass).toBe(5);
     expect((await body(geoms, { compiler: '<compiler inertiafromgeom="true"/>' })).mass).toBeCloseTo(1000 * (4 / 3) * Math.PI * 0.001, 9);
+  });
+
+  test('inertiafromgeom="false" leaves a body without <inertial> massless', async () => {
+    expect((await body('<geom type="sphere" size="0.1"/>', { compiler: '<compiler inertiafromgeom="false"/>' })).mass).toBe(0);
+  });
+
+  test('a mesh that fails to load is reported once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const text = `<mujoco><asset><mesh name="u" file="u.obj"/></asset><worldbody><body name="b"><freejoint/>
+      <geom type="sphere" size="0.1"/><geom type="mesh" mesh="u" mass="1" contype="0" conaffinity="0"/></body></worldbody></mujoco>`;
+    const loadMesh = async () => {
+      throw new Error('u.obj: HTTP 404');
+    };
+    await loadMJCF(new SceneBuilder(), text, { baseUrl: 'https://example.test/m.xml', loadMesh });
+    expect(warn.mock.calls.map((c) => c.join(' '))).toEqual(['u.obj: HTTP 404']);
+    warn.mockRestore();
   });
 });

@@ -368,7 +368,7 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
 
   // Geoms of a body (body -1 for worldbody); visual-class or non-colliding geoms render only. With parts, each geom
   // with mass or density in compiler inertiagrouprange, colliding or not, adds its mass properties there, as in MuJoCo.
-  const groups = nums(compiler.inertiagrouprange, [0, 5]);
+  const groups = nums(compiler.inertiagrouprange, [0, 5]), meshMass = new Map();
   const addGeoms = async (el, body, frame, cls, parts = null) => {
     for (const g of kids(el, 'geom')) {
       const a = attrs(g, cls);
@@ -392,16 +392,22 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
       }
       const rho = a.mass !== undefined ? 0 : +(a.density ?? 1000), group = +(a.group ?? 0);
       if (parts && (+a.mass > 0 || rho > 0) && group >= groups[0] && group <= groups[1]) {
-        let p = null;
-        try {
-          const mode = type === 'mesh' ? meshes.get(a.mesh)?.inertia : undefined;
-          if (mode === 'convex') console.warn(`MJCF mesh ${a.mesh}: inertia="convex" is computed as "exact"`);
-          p = geomInertia(type, size, half, type === 'mesh' ? await getMesh(a.mesh) : null, mode);
-        } catch (e) { console.warn(e.message); }
+        // A mesh's unit-density properties are computed once per mesh; a mesh that fails to load is reported below.
+        let p = null, failed = false;
+        if (type === 'mesh') {
+          const mode = meshes.get(a.mesh)?.inertia ?? 'legacy', key = `${a.mesh}\n${mode}`;
+          if (!meshMass.has(key)) {
+            try {
+              if (mode === 'convex') console.warn(`MJCF mesh ${a.mesh}: inertia="convex" is computed as "exact"`);
+              meshMass.set(key, geomInertia('mesh', size, half, await getMesh(a.mesh), mode));
+            } catch { failed = true; }
+          }
+          p = meshMass.get(key) ?? null;
+        } else p = geomInertia(type, size, half, null);
         if (p) {
           const k = rho || +a.mass / p.m;
           parts.push({ m: p.m * k, c: tmul(xf, [...p.c, 0, 0, 0, 1]).slice(0, 3), I: rotateInertia(p.I.map((x) => x * k), xf.slice(3)) });
-        } else if (type !== 'plane' && type !== 'hfield') console.warn(`MJCF geom ${a.name ?? type} adds no mass`);
+        } else if (!failed && type !== 'plane' && type !== 'hfield') console.warn(`MJCF geom ${a.name ?? type} adds no mass`);
       }
       if (visual) {
         if (type === 'mesh' && body >= 0) {
@@ -488,7 +494,7 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
         if (ia.diaginertia) { const d = nums(ia.diaginertia); I = [d[0], 0, 0, 0, d[1], 0, 0, 0, d[2]]; }
         else { const v = nums(ia.fullinertia, [0, 0, 0, 0, 0, 0]); I = [v[0], v[3], v[4], v[3], v[1], v[5], v[4], v[5], v[2]]; }
         builder.setBodyInertia(body, { mass: +(ia.mass ?? 0), com: f.slice(0, 3), inertia: rotateInertia(I, f.slice(3)) });
-      }
+      } else builder.setBodyInertia(body, { mass: 0, com: [0, 0, 0], inertia: new Array(9).fill(0) });  // inertiafromgeom="false"
       await walk(c, body, worldXf, IDENTITY, ccls);
     }
   };
