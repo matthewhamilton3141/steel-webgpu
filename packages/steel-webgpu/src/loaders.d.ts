@@ -21,8 +21,8 @@ export interface LoadedRobot {
   joints: Map<string, number>;
   /** URDF: the root link's body. */
   root?: number;
-  /** MJCF: first Newton dof per joint name, valid after `finalize()`. */
-  dofs?: Map<string, number>;
+  /** MJCF: per hinge, slide or ball joint name, its joint and axis; the Newton dof is `builder.jointDof(joint) + axis` after `finalize()`. */
+  dofs?: Map<string, [joint: number, axis: number]>;
 }
 
 export declare const quatRpy: (roll: number, pitch: number, yaw: number) => [number, number, number, number];
