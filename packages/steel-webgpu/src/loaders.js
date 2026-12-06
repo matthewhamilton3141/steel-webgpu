@@ -428,6 +428,8 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
       else if (type === 'mesh') builder.addShapeConvexHull(body, { vertices: (await getMesh(a.mesh)).vertices, ...opts });
       else console.warn(`MJCF geom type ${type} skipped`);
     }
+    // Geoms in a <frame> belong to the enclosing body, in the frame's pose and childclass; frames nest.
+    for (const f of kids(el, 'frame')) await addGeoms(f, body, tmul(frame, pose(attrs(f, cls))), f.getAttribute('childclass') ?? cls, parts);
   };
 
   const bodies = new Map(), joints = new Map(), dofOf = new Map();
@@ -536,7 +538,7 @@ export async function loadMJCF(builder, text, { baseUrl, xform = IDENTITY, loadM
     const n1 = eq.getAttribute('joint1'), n2 = eq.getAttribute('joint2');
     const f = dofOf.get(n1), r = n2 && dofOf.get(n2);
     if (!f || (n2 && !r)) throw new Error(`MJCF joint equality: unknown joint ${f ? n2 : n1}`);
-    if (r && f[0] === r[0]) throw new Error(`MJCF joint equality: ${n1} is both joints`);
+    if (r && f[0] === r[0] && f[1] === r[1]) throw new Error(`MJCF joint equality: ${n1} is both joints`);
     if (eq.getAttribute('active') === 'false') continue;
     if (!r || builder.joints[f[0]].axes.length !== 1 || builder.joints[r[0]].axes.length !== 1) {
       console.warn(`MJCF joint equality ${n1}${n2 ? ` = f(${n2})` : ''} skipped: a mimic couples two one-dof joints`);
